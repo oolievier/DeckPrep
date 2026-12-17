@@ -20,3 +20,6 @@ dist/
 # DeckPrep local data
 backend/deckprep_data/
 *.wav.peak.json
+
+# TypeScript build info
+*.tsbuildinfo
