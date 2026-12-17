@@ -49,11 +49,25 @@ Open http://localhost:5173 (frontend proxies `/api` to backend).
 ## License
 MIT (see `LICENSE`). Verify third-party dependency licenses before redistribution.
 
-## Web deployment
+## Web deployment (free)
 The Vite frontend is deployed on Vercel (linked to this GitHub repo, root directory `frontend`):
 `https://deckprep-theta.vercel.app`
 
-The Python audio-analysis backend is local-first and runs via `./scripts/run-dev.sh`; the hosted frontend is a build/deployment of the UI. For full functionality, use the local app at `http://localhost:5173` while the backend is running (or self-host the backend/container).
+Vercel hosts the **interface only** — the Python backend (audio decoding, BPM/key analysis, PDF export) runs on your own machine, so the hosting stays free and your audio never leaves your computer.
+
+To upload and analyze on the Vercel page:
+
+1. Start the local backend once:
+   ```bash
+   cd DeckPrep && ./scripts/run-dev.sh
+   ```
+   (or just `cd backend && .venv/bin/uvicorn app.main:app --reload --port 8000`)
+2. Open `https://deckprep-theta.vercel.app`. It detects the backend at `http://localhost:8000` automatically and shows “Connected to local backend”.
+3. Uploads, analysis, cues, setlists, audible previews and exports all work from the Vercel UI.
+
+If the backend is not running, the page shows a connection banner instead of a confusing upload error. You can change the backend address under **Settings → Backend URL** (useful with an HTTPS tunnel when accessing the UI from another device). Browsers allow this local connection from an HTTPS page because `localhost` is treated as a secure origin; the backend sends the CORS and Private-Network headers needed for it.
+
+Alternatively, run everything locally at `http://localhost:5173` with the same `./scripts/run-dev.sh` command.
 
 ## Perfect order & audible transition preview
 - **Perfect order** uses beam search + 2-opt local optimization across BPM, Camelot/key, energy curve and transition compatibility.

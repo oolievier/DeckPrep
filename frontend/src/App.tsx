@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, fmtTime, Track, Setlist, SetlistItem, TransitionPlan, Cue } from './lib/api'
+import { api, apiUrl, getApiBase, setApiBase, fmtTime, Track, Setlist, SetlistItem, TransitionPlan, Cue } from './lib/api'
 
 type Page = 'library' | 'setlist' | 'transition' | 'export' | 'settings'
 
@@ -113,10 +113,22 @@ export default function App() {
   // export
   const [exportTargets, setExportTargets] = useState<Record<string, boolean>>({ json:true, csv:true, m3u8:true, rekordbox:true, mixxx:false, serato:false, virtualdj:false, pdf:true })
   const [exportResult, setExportResult] = useState<string>('')
+  const [exportFiles, setExportFiles] = useState<string[]>([])
 
   // settings
   const [settings, setSettings] = useState<any>(null)
   const [settingsSaved, setSettingsSaved] = useState('')
+
+  // backend connection (Vercel UI + local Python backend)
+  const [backendStatus, setBackendStatus] = useState<'checking'|'online'|'offline'>('checking')
+  const [apiBaseInput, setApiBaseInput] = useState(getApiBase() || 'http://localhost:8000')
+  const [hosted, setHosted] = useState(false)
+
+  const checkBackend = async () => {
+    setBackendStatus('checking')
+    try { await api.health(); setBackendStatus('online') }
+    catch { setBackendStatus('offline') }
+  }
 
   async function refreshTracks(selectId?: number) {
     const res = await api.tracks()
@@ -144,7 +156,13 @@ export default function App() {
     }
   }
 
-  useEffect(() => { refreshTracks().catch(e=>setMessage(String(e))) ; refreshSetlists().catch(()=>{}); api.settings().then(setSettings).catch(()=>{}) }, [])
+  useEffect(() => {
+    setHosted(!['localhost','127.0.0.1','0.0.0.0','[::1]'].includes(location.hostname))
+    checkBackend()
+    refreshTracks().catch(()=>{})
+    refreshSetlists().catch(()=>{})
+    api.settings().then(setSettings).catch(()=>{})
+  }, [])
 
   // poll while analyzing
   useEffect(() => {
@@ -308,7 +326,8 @@ export default function App() {
     const targets = Object.entries(exportTargets).filter(([,v])=>v).map(([k])=>k)
     if (!targets.length) { setExportResult('Select at least one export target.'); return }
     const res = await api.exportSetlist(activeSetlist.setlist.id, targets)
-    setExportResult(res.files.map(f => `• ${f}  (download: ${res.download_base}${f})`).join('\n'))
+    setExportFiles(res.files)
+    setExportResult(res.files.map(f => `• ${f}`).join('\n'))
   }
 
   const saveSettings = async () => {
@@ -374,6 +393,30 @@ export default function App() {
             <button className="btn primary" onClick={perfectOrder}>Perfect order</button>
           </div>
         </div>
+
+        {hosted && backendStatus !== 'online' && (
+          <div className="panel" style={{marginBottom:16,borderColor:'#4CC9FF'}}>
+            <div className="panel-body">
+              <div style={{display:'flex',gap:12,alignItems:'flex-start',flexWrap:'wrap'}}>
+                <div style={{flex:1,minWidth:280}}>
+                  <strong>{backendStatus==='checking' ? 'Checking your local backend…' : 'Connect your local backend to use this page'}</strong>
+                  <div className="muted" style={{fontSize:13,marginTop:6,lineHeight:1.5}}>
+                    This is the free Vercel-hosted interface. Analysis and uploads run on <strong>your own computer</strong>,
+                    so start DeckPrep locally once: <code>cd DeckPrep &amp;&amp; ./scripts/run-dev.sh</code>.
+                    The page will then use <code>{getApiBase() || 'http://localhost:8000'}</code> automatically. No cloud account or payment needed.
+                  </div>
+                </div>
+                <div className="actions">
+                  <button className="btn" onClick={checkBackend}>Retry connection</button>
+                  <a className="btn primary" href="https://github.com/oolievier/DeckPrep#local-setup" target="_blank" rel="noreferrer">Setup instructions</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {hosted && backendStatus === 'online' && (
+          <div className="pill good" style={{marginBottom:14}}>Connected to local backend at {getApiBase() || 'this origin'} — audio stays on your machine</div>
+        )}
 
         {message && <div className="panel" style={{marginBottom:16}}><div className="panel-body" style={{color:'#d7e7d2'}}>{message}</div></div>}
 
@@ -773,9 +816,14 @@ export default function App() {
                     <div className="actions">
                       <button className="btn primary" onClick={exportSetlist}>Export selected</button>
                       <button className="btn ghost" onClick={()=>setExportTargets({ json:true, csv:true, m3u8:true, rekordbox:true, mixxx:false, serato:false, virtualdj:false, pdf:true })}>Reset selection</button>
-                      <a className="btn" href="/api/health" target="_blank" rel="noreferrer">API health</a>
+                      <a className="btn" href={apiUrl('/api/health')} target="_blank" rel="noreferrer">API health</a>
                     </div>
                     {exportResult && <pre className="log">{exportResult}</pre>}
+                    {exportFiles.length > 0 && (
+                      <div className="actions" style={{marginTop:10,flexWrap:'wrap'}}>
+                        {exportFiles.map(f => <a key={f} className="btn small" href={api.exportDownloadUrl(f)} target="_blank" rel="noreferrer">↓ {f}</a>)}
+                      </div>
+                    )}
                     <div className="muted" style={{fontSize:12}}>
                       Safety: exports go to the local `backend/deckprep_data/exports` folder. Serato/VirtualDJ/Mixxx CSV outputs are reference cue sheets; they do not silently overwrite library databases.
                     </div>
@@ -795,6 +843,14 @@ export default function App() {
               </div>
               <div className="panel-body">
                 <div className="settings-grid">
+                  <div className="field" style={{gridColumn:'1 / -1'}}>
+                    <label>Backend URL (for the Vercel-hosted UI)</label>
+                    <div style={{display:'flex',gap:8}}>
+                      <input value={apiBaseInput} placeholder="http://localhost:8000" onChange={e=>setApiBaseInput(e.target.value)} />
+                      <button className="btn" onClick={()=>{ setApiBase(apiBaseInput); setApiBaseInput(getApiBase()); checkBackend() }}>Apply &amp; test</button>
+                    </div>
+                    <div className="muted" style={{fontSize:11,marginTop:4}}>Leave as <code>http://localhost:8000</code> when DeckPrep runs on this computer. Use an HTTPS tunnel URL if you access Vercel from another device.</div>
+                  </div>
                   <div className="field"><label>Analysis accuracy</label><select value={settings.analysisAccuracy} onChange={e=>setSettings({...settings,analysisAccuracy:e.target.value})}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="accurate">Accurate</option></select></div>
                   <div className="field"><label>Default energy curve</label><select value={settings.defaultEnergyCurve} onChange={e=>setSettings({...settings,defaultEnergyCurve:e.target.value})}><option value="warmup_peak_cooldown">Warm-up → Peak → Cooldown</option><option value="peak_only">Build to peak</option><option value="steady">Steady</option></select></div>
                   <div className="field"><label>BPM tolerance (±)</label><input type="number" value={settings.bpmTolerance} onChange={e=>setSettings({...settings,bpmTolerance:Number(e.target.value)})}/></div>
