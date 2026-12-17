@@ -15,6 +15,65 @@ def _fmt_time(seconds: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
+def _beats(track: dict[str, Any]) -> list[float]:
+    beats = track.get("beats") or []
+    try:
+        return sorted(float(b) for b in beats if b is not None)
+    except Exception:
+        return []
+
+
+def _snap_beat(t: float, beats: list[float]) -> float:
+    """Snap a time to the nearest detected beat."""
+    if not beats:
+        return round(t, 2)
+    return round(min(beats, key=lambda b: abs(b - t)), 3)
+
+
+def _snap_bar(t: float, beats: list[float]) -> float:
+    """Snap a time to the nearest detected downbeat (beat 1 of a 4-beat bar)."""
+    if len(beats) < 4:
+        return _snap_beat(t, beats)
+    downbeats = [b for i, b in enumerate(beats) if i % 4 == 0]
+    if not downbeats:
+        return _snap_beat(t, beats)
+    return round(min(downbeats, key=lambda b: abs(b - t)), 3)
+
+
+def _beat_interval(track: dict[str, Any]) -> float:
+    beats = _beats(track)
+    if len(beats) >= 3:
+        diffs = [beats[i + 1] - beats[i] for i in range(len(beats) - 1)]
+        diffs = [d for d in diffs if 0.15 < d < 2.0]
+        if diffs:
+            diffs.sort()
+            return float(diffs[len(diffs) // 2])
+    bpm = float(track.get("bpm") or 120)
+    return 60.0 / max(bpm, 1.0)
+
+
+def tempo_lock(track_a: dict[str, Any], track_b: dict[str, Any]) -> dict[str, Any]:
+    """Compute the tempo adjustment needed so B's beatgrid matches A's exactly."""
+    ia = _beat_interval(track_a)
+    ib = _beat_interval(track_b)
+    rate = ib / ia  # playing B at `rate` speed makes its interval equal A's
+    # normalize half/double-time grids so the pitch fader stays near 0%
+    candidates = [rate, rate / 2.0, rate * 2.0]
+    rate = min(candidates, key=lambda r: abs(r - 1.0))
+    # Derive BPM from the beatgrid when available: older analyses stored a
+    # doubled BPM while keeping a half-time grid, which would mislead the user.
+    bpm_a = 60.0 / ia if _beats(track_a) else float(track_a.get("bpm") or 120.0)
+    bpm_b = 60.0 / ib if _beats(track_b) else float(track_b.get("bpm") or 120.0)
+    return {
+        "source_bpm": round(bpm_b, 2),
+        "target_bpm": round(bpm_a, 2),
+        "rate": round(float(rate), 5),
+        "pitch_percent": round((rate - 1.0) * 100.0, 2),
+        "beat_interval_a": round(ia, 4),
+        "beat_interval_b": round(ib, 4),
+    }
+
+
 def pick_mix_points(track_a: dict[str, Any], track_b: dict[str, Any]) -> dict[str, Any]:
     dur_a = float(track_a.get("duration") or 0)
     dur_b = float(track_b.get("duration") or 0)
@@ -43,30 +102,44 @@ def pick_mix_points(track_a: dict[str, Any], track_b: dict[str, Any]) -> dict[st
         intro = next((s for s in segs_b if str(s.get("name", "")).lower().startswith("intro")), None)
         mix_in = float(intro["end"]) if intro else min(16.0, dur_b * 0.2)
 
+    beats_a, beats_b = _beats(track_a), _beats(track_b)
     mix_out = _clamp(mix_out, 0, max(0, dur_a - 5))
     mix_in = _clamp(mix_in, 0, max(0, dur_b - 5))
+    raw_mix_out, raw_mix_in = mix_out, mix_in
+    # downbeats: everything below is derived from these, so the grids overlap
+    mix_out = _snap_bar(mix_out, beats_a)
+    mix_in = _snap_bar(mix_in, beats_b)
 
-    # suggest an 8-16 bar blend window (approx using bpm)
-    bpm_a = float(track_a.get("bpm") or 120)
-    bpm_b = float(track_b.get("bpm") or 120)
-    bar_sec_a = 60.0 / max(bpm_a, 1) * 4
-    bar_sec_b = 60.0 / max(bpm_b, 1) * 4
-    blend_bars = 16 if abs(bpm_a - bpm_b) <= 4 else 8
+    tempo = tempo_lock(track_a, track_b)
+    rate = max(0.5, min(2.0, float(tempo["rate"])))
+
+    # suggest an 8-16 bar blend window on A's grid
+    bar_sec_a = 4.0 * float(tempo["beat_interval_a"])
+    blend_bars = 16 if abs(float(tempo["source_bpm"]) - float(tempo["target_bpm"])) <= 4 else 8
     blend_seconds = blend_bars * bar_sec_a
 
-    a_start = _clamp(mix_out - bar_sec_a * 4, 0, max(0, dur_a - 10))
-    a_end = _clamp(mix_out + bar_sec_a * 8, a_start + 5, dur_a)
-    b_start = _clamp(max(0, mix_in - bar_sec_b * 4), 0, max(0, dur_b - 10))
-    b_end = _clamp(b_start + blend_seconds, b_start + 5, dur_b)
+    pre_seconds = 4 * bar_sec_a
+    a_start = _snap_bar(max(0.0, mix_out - pre_seconds), beats_a)
+    a_end = _snap_bar(min(dur_a, mix_out + blend_seconds + 2 * bar_sec_a), beats_a)
+    # B is time-stretched to A's tempo: pre-roll in B's original time = pre_seconds * rate
+    b_start = _snap_beat(max(0.0, mix_in - pre_seconds * rate), beats_b)
+    b_end = _snap_beat(min(dur_b, b_start + (a_end - a_start) * rate), beats_b)
+
+    # how far the detected phrase cues had to move to land on a downbeat (ms)
+    phase_error_ms = round(
+        max(abs(mix_out - raw_mix_out), abs(mix_in - raw_mix_in)) * 1000.0, 1
+    )
 
     return {
-        "a_mix_out": round(mix_out, 2),
-        "b_mix_in": round(mix_in, 2),
-        "a_window_start": round(a_start, 2),
-        "a_window_end": round(a_end, 2),
-        "b_window_start": round(b_start, 2),
-        "b_window_end": round(b_end, 2),
+        "a_mix_out": round(mix_out, 3),
+        "b_mix_in": round(mix_in, 3),
+        "a_window_start": round(a_start, 3),
+        "a_window_end": round(a_end, 3),
+        "b_window_start": round(b_start, 3),
+        "b_window_end": round(b_end, 3),
         "blend_bars": blend_bars,
+        "beat_aligned": len(beats_a) >= 4 and len(beats_b) >= 4,
+        "phase_error_ms": phase_error_ms,
     }
 
 
@@ -91,10 +164,9 @@ def build_transition_plan(track_a: dict[str, Any], track_b: dict[str, Any]) -> d
     pts = pick_mix_points(track_a, track_b)
     technique = choose_technique(score, track_a, track_b)
 
-    bpm_a = float(track_a.get("bpm") or 120)
-    bpm_b = float(track_b.get("bpm") or 120)
-    bar_a = 60.0 / max(bpm_a, 1) * 4
-    bar_b = 60.0 / max(bpm_b, 1) * 4
+    tempo = tempo_lock(track_a, track_b)
+    bar_a = 4.0 * float(tempo["beat_interval_a"])
+    warnings: list[str] = []
 
     # beginner-friendly step plan
     steps = [
@@ -111,7 +183,7 @@ def build_transition_plan(track_a: dict[str, Any], track_b: dict[str, Any]) -> d
         {
             "at": "A " + _fmt_time(pts["a_mix_out"]),
             "action": "Start Deck B on the downbeat (beat 1 of a phrase).",
-            "detail": "Press play/cue release so Deck B's kick lands together with Deck A's kick.",
+            "detail": f"Match tempo to {tempo['target_bpm']:.1f} BPM ({tempo['pitch_percent']:+.1f}% pitch) and release cue so both kicks land together. Cue snap: {pts['phase_error_ms']:.0f} ms; the audio preview fine-tunes the grid.",
         },
         {
             "at": "A +" + str(4) + " bars",
@@ -130,7 +202,11 @@ def build_transition_plan(track_a: dict[str, Any], track_b: dict[str, Any]) -> d
         },
     ]
 
-    warnings = []
+    if abs(float(tempo["pitch_percent"])) > 6:
+        warnings.append(f"Large tempo shift ({tempo['pitch_percent']:+.1f}%). Beat-matching will sound stretched; consider a different order.")
+    if not pts.get("beat_aligned"):
+        warnings.append("Beat grid is incomplete for one track; mix points could not be locked to a bar.")
+
     if score["bpm"] < 0.6:
         warnings.append("BPM match is weak. Adjust tempo or choose a shorter/echo transition.")
     if score["key"] < 0.5:
@@ -155,6 +231,7 @@ def build_transition_plan(track_a: dict[str, Any], track_b: dict[str, Any]) -> d
         "score": score,
         "technique": technique,
         "points": pts,
+        "beat_alignment": tempo,
         "steps": steps,
         "warnings": warnings,
         "timeline": timeline,

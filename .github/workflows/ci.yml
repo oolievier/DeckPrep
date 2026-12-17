@@ -36,3 +36,4 @@ jobs:
       - run: uv venv .venv
       - run: uv pip install --python .venv/bin/python -r requirements.txt
       - run: .venv/bin/python -c "from app.main import app; print('app ok')"
+      - run: .venv/bin/python -m unittest discover -s tests -v

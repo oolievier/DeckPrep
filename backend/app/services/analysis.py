@@ -265,17 +265,38 @@ def analyze_track(path: str) -> dict[str, Any]:
     beat_times = [round(float(t), 3) for t in librosa.frames_to_time(beat_frames, sr=sr)]
     bpm = float(tempo) if not isinstance(tempo, (list, np.ndarray)) else float(tempo[0])
     # normalize bpm to common DJ range
-    raw_bpm = bpm
+    raw_bpm = bpm if bpm > 0 else 120.0
+    bpm = raw_bpm
     while bpm < 70:
         bpm *= 2
     while bpm > 180:
         bpm /= 2
+    factor = bpm / raw_bpm
+    # Keep the beatgrid in sync with the normalized BPM. librosa frequently
+    # returns half-time (e.g. 64 BPM for a 128 BPM track); without this the
+    # stored BPM and the stored beat positions describe different grids.
+    if beat_times and factor >= 1.5:
+        steps = int(round(factor))
+        dense: list[float] = []
+        for i, t in enumerate(beat_times[:-1]):
+            dense.append(t)
+            for s in range(1, steps):
+                dense.append(round(t + (beat_times[i + 1] - t) * s / steps, 3))
+        dense.append(beat_times[-1])
+        beat_times = dense
+    elif beat_times and factor <= 0.75:
+        steps = max(2, int(round(1.0 / factor)))
+        beat_times = [t for i, t in enumerate(beat_times) if i % steps == 0]
     bpm_conf = 0.55
     if beat_times:
         intervals = np.diff(beat_times)
         if len(intervals) > 4:
             std = float(np.std(intervals))
             bpm_conf = float(max(0.35, min(0.95, 0.9 - std * 1.5)))
+            # derive BPM from the actual grid so analysis and mixing agree
+            median_interval = float(np.median(intervals))
+            if 0.25 < median_interval < 1.0:
+                bpm = 60.0 / median_interval
 
     key, camelot, key_conf = estimate_key(y, sr)
     energy_curve = compute_energy_curve(y, sr, duration)

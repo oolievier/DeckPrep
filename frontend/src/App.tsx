@@ -663,6 +663,11 @@ export default function App() {
                       style={{width:'100%', marginBottom:12}}
                       onEnded={()=>{ setPreviewPlaying(false); setIsPlayingAnim(false); setAnimStep(0) }} />
                     {previewPlaying && <div className="pill info" style={{marginBottom:10}}>Playing audible transition preview — follow the highlighted controls.</div>}
+                    {plan.beat_alignment && (
+                      <div className={`pill ${plan.points.beat_aligned ? 'good' : 'warn'}`} style={{marginBottom:10}}>
+                        Beat lock {plan.points.beat_aligned ? 'ON' : 'partial'} • B pitched {plan.beat_alignment.pitch_percent >= 0 ? '+' : ''}{plan.beat_alignment.pitch_percent.toFixed(1)}% to {plan.beat_alignment.target_bpm.toFixed(1)} BPM • cue snap {plan.points.phase_error_ms?.toFixed(0) ?? '?'} ms
+                      </div>
+                    )}
                     <div className="deck-grid">
                       {/* Deck A */}
                       <div className="deck a">

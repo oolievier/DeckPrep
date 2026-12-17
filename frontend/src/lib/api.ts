@@ -49,7 +49,8 @@ export type TransitionPlan = {
   to_track: any
   score: TransitionScore
   technique: string
-  points: { a_mix_out:number; b_mix_in:number; a_window_start:number; a_window_end:number; b_window_start:number; b_window_end:number; blend_bars:number }
+  points: { a_mix_out:number; b_mix_in:number; a_window_start:number; a_window_end:number; b_window_start:number; b_window_end:number; blend_bars:number; beat_aligned?:boolean; phase_error_ms?:number }
+  beat_alignment?: { source_bpm:number; target_bpm:number; rate:number; pitch_percent:number; beat_interval_a:number; beat_interval_b:number }
   steps: {at:string; action:string; detail:string}[]
   warnings: string[]
   timeline: {t:number; action:string; label:string}[]
