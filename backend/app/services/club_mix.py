@@ -429,9 +429,10 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
             deck_a = cache.get(meta_a)
             body_len = max(0.0, geom["a_start"] - cursor)
             if body_len > 0:
+                body_at = round(total_samples / SR, 2)
                 write(_excerpt(deck_a, cursor, body_len))
                 events.append({
-                    "at": round(total_samples / SR, 2),
+                    "at": body_at,
                     "event": "body",
                     "track": meta_a["title"],
                     "seconds": round(body_len, 2),
@@ -445,9 +446,10 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
                 layer_bars = 4
 
             segment, seg_meta = _render_transition(deck_a, deck_b, deck_c, geom, bar, layer_bars)
+            segment_at = round(total_samples / SR, 2)
             write(segment)
             events.append({
-                "at": round(total_samples / SR, 2),
+                "at": segment_at,
                 "event": "transition",
                 "from": meta_a["title"],
                 "to": meta_b["title"],
@@ -460,9 +462,10 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
         last_deck = cache.get(last_meta)
         tail = max(0.0, min(last_deck["duration"], last_meta["mix_out"] + 8.0 * bar) - cursor)
         if tail > 0:
+            outro_at = round(total_samples / SR, 2)
             write(_excerpt(last_deck, cursor, tail))
             events.append({
-                "at": round(total_samples / SR, 2),
+                "at": outro_at,
                 "event": "outro",
                 "track": last_meta["title"],
                 "seconds": round(tail, 2),
