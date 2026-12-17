@@ -5,6 +5,8 @@ import numpy as np
 from app.services.club_mix import (
     SR,
     _geometry,
+    _normalize_loudness,
+    _phase_advance,
     _render_transition,
     camelot_compatibility,
     choose_overlap_bars,
@@ -65,6 +67,30 @@ class ClubMixTests(unittest.TestCase):
         self.assertAlmostEqual(geom["overlap"], 16 * bar, places=2)
         self.assertIn(geom["a_start"], a["downbeats"].tolist())
         self.assertIn(geom["b_start"], b["downbeats"].tolist())
+
+    def test_phase_advance_aligns_a_late_deck(self):
+        n = int(4 * SR)
+        anchor = np.zeros(n, dtype=np.float32)
+        late = np.zeros(n, dtype=np.float32)
+        for beat in np.arange(1.0, 3.0, 0.5):
+            i = int(beat * SR)
+            anchor[i:i + 400] += np.hanning(400).astype(np.float32) * 0.5
+            j = int((beat + 0.03) * SR)
+            late[j:j + 400] += np.hanning(400).astype(np.float32) * 0.5
+        advance = _phase_advance(anchor, late, 0.5)
+        self.assertGreater(advance, 0.015)
+        self.assertLess(advance, 0.045)
+
+    def test_loudness_normalization_matches_target(self):
+        quiet = 0.02 * np.random.default_rng(1).standard_normal(SR).astype(np.float32)
+        loud = 0.4 * np.random.default_rng(2).standard_normal(SR).astype(np.float32)
+        q = _normalize_loudness(quiet)
+        l = _normalize_loudness(loud)
+        rms_q = float(np.sqrt(np.mean(q * q)))
+        rms_l = float(np.sqrt(np.mean(l * l)))
+        self.assertAlmostEqual(rms_q, rms_l, places=2)
+        self.assertLessEqual(float(np.max(np.abs(q))), 0.99)
+        self.assertLessEqual(float(np.max(np.abs(l))), 0.99)
 
     def test_render_transition_with_third_deck_layer(self):
         bar = 0.5

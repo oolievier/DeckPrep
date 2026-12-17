@@ -80,9 +80,15 @@ On the **Setlist** page, use **Club mix renderer**:
 - **Render full set** renders the whole setlist as one continuous, downloadable WAV.
 
 The renderer locks every track to one master beatgrid, aligns cues to detected downbeats, picks phrase lengths based on Camelot compatibility/BPM/energy (24-bar long blends, 16-bar classic blends, 8-bar or quick filtered cuts for clashes), and adds club-style moves:
+- RMS loudness matching per deck, phase alignment via onset cross-correlation, and a transparent dry/wet filter sweep so splice points stay seamless
 - equal-power crossfades with time-varying low-pass filter sweeps
 - LOW/bass cut on the incoming deck, then a mid-blend bass swap
 - optional 4-bar **3-deck layer** where the next track enters before the previous one has fully left
 - streamed rendering with a small LRU cache so long sets do not load all audio at once
+
+The result panel includes:
+- a **DJ deck view** with spinning platters, live waveforms/playheads, crossfader, LOW EQ values, bass-swap meter, the exact 3-deck layer entry and a “Now do this” instruction
+- a transition picker and scrubber so you can jump to or scrub any transition in the rendered mix
+- the **full generated track list** (order, BPM, key, pitch and playing state) and the **full transition list**
 
 Output and metadata are written locally to `backend/deckprep_data/club_mixes/` and served from `/api/club-mixes/`.

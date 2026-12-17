@@ -23,6 +23,11 @@ const logoSvg = (
   </svg>
 )
 
+function smooth01(x: number) {
+  const c = Math.max(0, Math.min(1, x))
+  return c * c * (3 - 2 * c)
+}
+
 function scoreClass(label?: string) {
   if (!label) return ''
   if (label === 'great') return 'score-great'
@@ -99,6 +104,11 @@ export default function App() {
   const [clubMix, setClubMix] = useState<ClubMix | null>(null)
   const [clubMixLoading, setClubMixLoading] = useState<'preview'|'full'|null>(null)
   const [clubMixError, setClubMixError] = useState('')
+  const mixAudioRef = useRef<HTMLAudioElement>(null)
+  const [mixTime, setMixTime] = useState(0)
+  const [mixPlaying, setMixPlaying] = useState(false)
+  const [selectedTransitionIdx, setSelectedTransitionIdx] = useState(0)
+  const [demoProgress, setDemoProgress] = useState(0.5)
 
   // transition state
   const [plan, setPlan] = useState<TransitionPlan | null>(null)
@@ -318,6 +328,19 @@ export default function App() {
     return () => clearTimeout(t)
   }, [isPlayingAnim, animStep, plan, settings])
 
+  // Smooth playhead / deck animation for the club mix audio player
+  useEffect(() => {
+    if (!mixPlaying) return
+    let raf = 0
+    const tick = () => {
+      const a = mixAudioRef.current
+      if (a) setMixTime(a.currentTime)
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [mixPlaying])
+
   const animAction = plan?.timeline[Math.min(animStep, (plan?.timeline.length||1)-1)]?.action || 'play_a'
   const crossfaderPos = animAction === 'play_a' || animAction === 'cue_b' ? 8 : animAction === 'start_b' ? 25 : animAction === 'cross_middle' ? 50 : animAction === 'bass_swap' ? 55 : animAction === 'to_b' ? 85 : 92
   const deckAPlaying = animAction !== 'done' && animAction !== 'to_b' ? true : (animAction === 'to_b' ? true : false)
@@ -336,6 +359,10 @@ export default function App() {
     try {
       const res = await api.clubMix(activeSetlist.setlist.id, maxTracks)
       setClubMix(res)
+      setMixTime(0)
+      setMixPlaying(false)
+      setSelectedTransitionIdx(0)
+      setDemoProgress(0.5)
     } catch (e: any) {
       setClubMixError(e?.message || 'Could not render the club mix.')
     } finally {
@@ -366,6 +393,82 @@ export default function App() {
     const avgBpm = tracks.filter(t=>t.bpm).reduce((a,t)=>a+(t.bpm||0),0) / Math.max(1, tracks.filter(t=>t.bpm).length)
     return { total: tracks.length, done, avgBpm }
   }, [tracks])
+
+  // ---- Club mix deck view state (derived from audio time) ----
+  const mixTransitionEvents = clubMix ? clubMix.metadata.events.filter(e => e.event === 'transition') : []
+  const mixTrackDetails = clubMix?.metadata.track_details || []
+  const activeTransitionEvent = mixTransitionEvents.find(e => mixTime >= e.at && mixTime < e.at + (e.overlap_seconds || 0)) || null
+  const activeTransitionIdx = activeTransitionEvent ? mixTransitionEvents.indexOf(activeTransitionEvent) : -1
+  const activeBodyEvent = clubMix
+    ? clubMix.metadata.events.find(e => (e.event === 'body' || e.event === 'outro') && mixTime >= e.at && mixTime < e.at + (e.seconds || 0)) || null
+    : null
+  const deckIdx = Math.max(0, Math.min(activeTransitionIdx >= 0 ? activeTransitionIdx : selectedTransitionIdx, Math.max(0, mixTransitionEvents.length - 1)))
+  const deckEvent = mixTransitionEvents[deckIdx] || null
+  const deckTr = clubMix?.metadata.transitions[deckIdx] || null
+  const inDeckWindow = !!activeTransitionEvent && activeTransitionIdx === deckIdx
+  const deckOverlap = deckEvent?.overlap_seconds || 1
+  const deckProgress = inDeckWindow ? Math.max(0, Math.min(1, (mixTime - (deckEvent?.at || 0)) / deckOverlap)) : demoProgress
+  const deckLocalT = deckProgress * deckOverlap
+  const swapT = deckEvent?.swap_at ?? deckOverlap / 2
+  const swapProgress = smooth01((deckLocalT - swapT * 0.35) / Math.max(0.1, swapT * 0.9))
+  const fadeProgress = smooth01(deckProgress)
+  const mixCrossPos = 8 + 84 * fadeProgress
+  const deckALow = 1 - 0.92 * swapProgress
+  const deckBLow = 0.08 + 0.92 * swapProgress
+  const detailA = mixTrackDetails.find(d => (deckEvent?.from_id && d.id === deckEvent.from_id) || d.title === deckEvent?.from)
+  const detailB = mixTrackDetails.find(d => (deckEvent?.to_id && d.id === deckEvent.to_id) || d.title === deckEvent?.to)
+  const detailC = mixTrackDetails.find(d => deckEvent?.layer ? (deckEvent.layer.track_id ? d.id === deckEvent.layer.track_id : d.title === deckEvent.layer.track) : false)
+  const trackA = detailA ? tracks.find(t => t.id === detailA.id) : undefined
+  const trackB = detailB ? tracks.find(t => t.id === detailB.id) : undefined
+  const trackC = detailC ? tracks.find(t => t.id === detailC.id) : undefined
+  const layerActive = !!(deckEvent?.layer && deckLocalT >= (deckEvent.layer.starts_at || 0))
+  const layerStartFrac = deckEvent?.layer ? Math.min(1, (deckEvent.layer.starts_at || 0) / deckOverlap) : 1
+  const deckATime = (deckEvent?.a_start || 0) + deckLocalT
+  const deckBTime = (deckEvent?.b_start || 0) + deckLocalT
+  const deckASpinning = deckProgress < 0.98
+  const deckBSpinning = deckProgress > 0.02
+  const stepLabel = deckProgress < 0.12
+    ? 'Cue Deck B on the downbeat with LOW bass cut, crossfader to center'
+    : swapProgress < 0.95
+      ? 'Bass swap: bring Deck A LOW down while opening Deck B LOW'
+      : deckProgress < 0.86
+        ? 'Both beats locked — let Deck B build'
+        : 'Fade Deck A out — Deck B takes over'
+  const playingTrackIds = new Set<number>()
+  if (activeTransitionEvent) {
+    if (activeTransitionEvent.from_id) playingTrackIds.add(activeTransitionEvent.from_id)
+    if (activeTransitionEvent.to_id) playingTrackIds.add(activeTransitionEvent.to_id)
+    if (activeTransitionEvent.layer?.track_id) playingTrackIds.add(activeTransitionEvent.layer.track_id)
+  } else if (activeBodyEvent?.track_id) {
+    playingTrackIds.add(activeBodyEvent.track_id)
+  }
+
+  const selectMixTransition = (idx: number) => {
+    const ev = mixTransitionEvents[idx]
+    if (!ev) return
+    setSelectedTransitionIdx(idx)
+    setDemoProgress(0.5)
+    const target = ev.at
+    setMixTime(target)
+    const a = mixAudioRef.current
+    if (a && a.readyState >= 1) {
+      try { a.currentTime = target } catch { /* ignore */ }
+    }
+  }
+
+  const scrubClubMix = (fraction: number) => {
+    const f = Math.max(0, Math.min(1, fraction))
+    setSelectedTransitionIdx(deckIdx)
+    setDemoProgress(f)
+    if (deckEvent) {
+      const target = deckEvent.at + f * deckOverlap
+      setMixTime(target)
+      const a = mixAudioRef.current
+      if (a && a.readyState >= 1) {
+        try { a.currentTime = target } catch { /* ignore */ }
+      }
+    }
+  }
 
   return (
     <div className="app">
@@ -562,10 +665,10 @@ export default function App() {
                 </div>
                 <div className="actions">
                   <button className="btn primary" disabled={!activeSetlist?.items?.length || !!clubMixLoading} onClick={()=>renderClubMix(4)}>
-                    {clubMixLoading==='preview' ? 'Rendering preview…' : '3-deck preview (4 tracks)'}
+                    {clubMixLoading==='preview' ? 'Rendering preview…' : '3-deck preview (first 4)'}
                   </button>
                   <button className="btn" disabled={!activeSetlist?.items?.length || !!clubMixLoading} onClick={()=>renderClubMix()}>
-                    {clubMixLoading==='full' ? 'Rendering full set…' : 'Render full set'}
+                    {clubMixLoading==='full' ? `Rendering all ${activeSetlist?.items?.length || ''} tracks…` : 'Generate full list + mix'}
                   </button>
                 </div>
               </div>
@@ -573,39 +676,216 @@ export default function App() {
                 {clubMixLoading && <div className="pill info">Analyzing, time-stretching and mixing… this can take a moment for long sets.</div>}
                 {clubMixError && <div className="pill warn">{clubMixError}</div>}
                 {!clubMix && !clubMixLoading && !clubMixError && (
-                  <div className="muted">Choose “3-deck preview” to hear the first 3–4 tracks flow, or “Render full set” for the complete continuous mix. The WAV stays on your machine.</div>
+                  <div className="muted">Choose “3-deck preview” to hear the first 3–4 tracks flow, or “Generate full list + mix” to build the complete track list, every transition and one continuous WAV. The WAV stays on your machine.</div>
                 )}
                 {clubMix && (
-                  <div className="stack" style={{gap:12}}>
-                    <div className="actions" style={{alignItems:'center'}}>
-                      <audio controls src={apiUrl(clubMix.url)} style={{minWidth:320}} />
+                  <div className="stack" style={{gap:14}}>
+                    <div className="actions" style={{alignItems:'center', flexWrap:'wrap'}}>
+                      <audio ref={mixAudioRef} controls src={apiUrl(clubMix.url)} style={{minWidth:320}} preload="metadata"
+                        onPlay={()=>setMixPlaying(true)}
+                        onPause={()=>setMixPlaying(false)}
+                        onEnded={()=>setMixPlaying(false)}
+                        onTimeUpdate={e=>setMixTime(e.currentTarget.currentTime)} />
                       <a className="btn primary" href={apiUrl(clubMix.url)} download>Download WAV</a>
+                      <span className="pill info" style={{whiteSpace:'normal'}}>
+                        {activeTransitionEvent
+                          ? <>Now mixing: <strong>{detailA?.title || activeTransitionEvent.from}</strong> + <strong>{detailB?.title || activeTransitionEvent.to}</strong>{activeTransitionEvent.layer && layerActive ? <> + <strong>{detailC?.title || activeTransitionEvent.layer.track}</strong></> : null}</>
+                          : activeBodyEvent
+                            ? <>Now playing: <strong>{mixTrackDetails.find(d=>d.id===activeBodyEvent.track_id)?.title || activeBodyEvent.track}</strong></>
+                            : 'Press play, or pick a transition below'}
+                      </span>
                     </div>
-                    <div className="deck-grid">
+
+                    <div className="deck-grid" style={{gridTemplateColumns:'repeat(4,1fr)'}}>
                       <div className="kpi"><div className="label">Master tempo</div><div className="value">{clubMix.metadata.master_bpm.toFixed(1)}</div><div className="hint">BPM — every deck locked to this grid</div></div>
                       <div className="kpi"><div className="label">Mix length</div><div className="value">{fmtTime(clubMix.metadata.duration_seconds)}</div><div className="hint">{clubMix.metadata.tracks.length} tracks</div></div>
                       <div className="kpi"><div className="label">Transitions</div><div className="value">{clubMix.metadata.transitions.length}</div><div className="hint">phrase blends with bass swap</div></div>
                       <div className="kpi"><div className="label">3-deck layers</div><div className="value">{clubMix.metadata.three_deck_layers}</div><div className="hint">moments where 3 tracks overlap</div></div>
                     </div>
+
+                    <div>
+                      <div className="muted" style={{fontSize:12, marginBottom:6}}>Pick a transition to see exactly what to do on the decks. Click one to jump the audio there, then press play or scrub the transition below.</div>
+                      <div className="actions" style={{flexWrap:'wrap'}}>
+                        {mixTransitionEvents.map((ev, i) => {
+                          const tr = clubMix.metadata.transitions[i]
+                          return (
+                            <button key={i} className={`btn small ${i===deckIdx ? 'primary' : ''}`} onClick={()=>selectMixTransition(i)}>
+                              {i+1}. {(tr?.from || ev.from || '').slice(0,22)} → {(tr?.to || ev.to || '').slice(0,22)}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {deckEvent && deckTr && (
+                      <div className="panel" style={{background:'#10151c'}}>
+                        <div className="panel-body stack" style={{gap:12}}>
+                          <div className="muted" style={{display:'flex',justifyContent:'space-between',gap:10,flexWrap:'wrap'}}>
+                            <span><strong style={{color:'var(--text)'}}>Transition {deckIdx+1}: {deckTr.from} → {deckTr.to}</strong> • {deckTr.bars} bars (~{Math.round(deckEvent.overlap_seconds||0)}s) • {deckTr.key_label}</span>
+                            <span>Master {clubMix.metadata.master_bpm.toFixed(1)} BPM</span>
+                          </div>
+
+                          <div className="deck-grid">
+                            {/* Deck A */}
+                            <div className="deck a">
+                              <h4>DECK A — OUTGOING</h4>
+                              <div className="trackname">{detailA?.title || deckEvent.from}<br/><span className="muted" style={{fontSize:13}}>{(detailA?.bpm ?? 0).toFixed(1)} BPM • {detailA?.camelot || '—'} • pitch {(detailA?.pitch_percent ?? 0) >= 0 ? '+' : ''}{(detailA?.pitch_percent ?? 0).toFixed(1)}%</span></div>
+                              <div className="platter-wrap">
+                                <div className={`platter ${deckASpinning?'playing':''}`} style={{opacity: 0.45 + 0.55*(1-fadeProgress)}}>
+                                  <div className="platter-mark" /><div className="spindle" />
+                                </div>
+                                <div className="deck-wave">
+                                  <div className="muted" style={{fontSize:11,marginBottom:5}}>TRANSITION WINDOW — MIX-OUT STARTS {fmtTime(deckEvent.a_start || 0)}</div>
+                                  <div className="mini-wave">
+                                    <div className="window" style={{
+                                      left: `${Math.max(0, Math.min(100, ((deckEvent.a_start||0)/Math.max(1, detailA?.duration||1))*100))}%`,
+                                      width: `${Math.max(1, Math.min(100, (deckOverlap/Math.max(1, detailA?.duration||1))*100))}%`
+                                    }} />
+                                    <Waveform waveform={trackA?.waveform || []} duration={detailA?.duration || 100} currentTime={deckATime} height={70} />
+                                  </div>
+                                  <div className="muted" style={{fontSize:12,marginTop:6}}>Audible {Math.round((1-fadeProgress)*100)}% • LOW {Math.round(deckALow*100)}%</div>
+                                </div>
+                              </div>
+                              <div className="deck-readout">
+                                <div className="readout"><div className="k">BPM</div><div className="v">{(detailA?.bpm ?? 0).toFixed(1)}</div></div>
+                                <div className="readout"><div className="k">Key</div><div className="v">{detailA?.camelot || '—'}</div></div>
+                                <div className="readout"><div className="k">Action</div><div className="v" style={{fontSize:12}}>{deckProgress>0.985?'FADED OUT':(swapProgress>0.1&&swapProgress<0.95)?'LOW EQ DOWN':'PLAYING'}</div></div>
+                              </div>
+                            </div>
+
+                            {/* Mixer */}
+                            <div className="mixer">
+                              <h4>MIXER</h4>
+                              <div className="crossfader">
+                                <div className="label">CROSSFADER — {mixCrossPos<40?'DECK A':mixCrossPos>60?'DECK B':'CENTER'}</div>
+                                <div className="fader-track"><div className="fader-knob" style={{left:`${mixCrossPos}%`, transition:'left .08s linear'}} /></div>
+                                <div className="fader-marks"><span>A</span><span>CENTER</span><span>B</span></div>
+                              </div>
+                              <div className="eq">
+                                <div className="eq-col"><h5>DECK A EQ</h5><div className="knob-row">{['HI','MID','LOW'].map(k=><div key={k} className={`knob ${k==='LOW' && swapProgress>0.1 && swapProgress<0.95 ?'active':''}`}><div className="knob-dial"/><span>{k}{k==='LOW'?` ${Math.round(deckALow*100)}%`:''}</span></div>)}</div></div>
+                                <div className="eq-col"><h5>DECK B EQ</h5><div className="knob-row">{['HI','MID','LOW'].map(k=><div key={k} className={`knob ${k==='LOW' && swapProgress>0.1 && swapProgress<0.95 ?'active':''}`}><div className="knob-dial"/><span>{k}{k==='LOW'?` ${Math.round(deckBLow*100)}%`:''}</span></div>)}</div></div>
+                              </div>
+                              <div>
+                                <div className="label muted" style={{fontSize:11,marginBottom:5}}>BASS SWAP {Math.round(swapProgress*100)}%</div>
+                                <div className="meter"><div style={{width:`${Math.round(swapProgress*100)}%`}} /></div>
+                              </div>
+                              <div className="crossfader" style={{textAlign:'center'}}>
+                                <div className="label" style={{marginBottom:4}}>NOW DO THIS</div>
+                                <div style={{fontSize:13,fontWeight:800,color:'var(--accent)'}}>{stepLabel}</div>
+                                <div className="muted" style={{fontSize:11,marginTop:5}}>{deckTr.bars} bars • {deckTr.key_label} • {Math.round(deckProgress*100)}%</div>
+                              </div>
+                            </div>
+
+                            {/* Deck B */}
+                            <div className="deck b">
+                              <h4>DECK B — INCOMING</h4>
+                              <div className="trackname">{detailB?.title || deckEvent.to}<br/><span className="muted" style={{fontSize:13}}>{(detailB?.bpm ?? 0).toFixed(1)} BPM • {detailB?.camelot || '—'} • pitch {(detailB?.pitch_percent ?? 0) >= 0 ? '+' : ''}{(detailB?.pitch_percent ?? 0).toFixed(1)}%</span></div>
+                              <div className="platter-wrap">
+                                <div className={`platter ${deckBSpinning?'playing':''}`} style={{opacity: 0.45 + 0.55*fadeProgress}}>
+                                  <div className="platter-mark" /><div className="spindle" />
+                                </div>
+                                <div className="deck-wave">
+                                  <div className="muted" style={{fontSize:11,marginBottom:5}}>TRANSITION WINDOW — MIX-IN STARTS {fmtTime(deckEvent.b_start || 0)}</div>
+                                  <div className="mini-wave">
+                                    <div className="window" style={{
+                                      left: `${Math.max(0, Math.min(100, ((deckEvent.b_start||0)/Math.max(1, detailB?.duration||1))*100))}%`,
+                                      width: `${Math.max(1, Math.min(100, (deckOverlap/Math.max(1, detailB?.duration||1))*100))}%`
+                                    }} />
+                                    <Waveform waveform={trackB?.waveform || []} duration={detailB?.duration || 100} currentTime={deckBTime} height={70} />
+                                  </div>
+                                  <div className="muted" style={{fontSize:12,marginTop:6}}>Audible {Math.round(fadeProgress*100)}% • LOW {Math.round(deckBLow*100)}%</div>
+                                </div>
+                              </div>
+                              <div className="deck-readout">
+                                <div className="readout"><div className="k">BPM</div><div className="v">{(detailB?.bpm ?? 0).toFixed(1)}</div></div>
+                                <div className="readout"><div className="k">Key</div><div className="v">{detailB?.camelot || '—'}</div></div>
+                                <div className="readout"><div className="k">Action</div><div className="v" style={{fontSize:12}}>{(swapProgress>0.1&&swapProgress<0.95)?'LOW EQ UP':fadeProgress>0.02?'PLAYING':'CUED'}</div></div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {deckEvent.layer && (
+                            <div className="deck" style={{borderColor: layerActive ? 'var(--accent2)' : '#2e3948', opacity: layerActive ? 1 : 0.65}}>
+                              <h4>DECK C — 3-DECK LAYER {layerActive ? '• PLAYING' : '• STANDBY'}</h4>
+                              <div className="trackname">{detailC?.title || deckEvent.layer.track}<br/><span className="muted" style={{fontSize:13}}>{(detailC?.bpm ?? 0).toFixed(1)} BPM • {detailC?.camelot || '—'} • enters {deckEvent.layer.bars} bars before the blend ends (at {fmtTime((deckEvent.at || 0) + (deckEvent.layer.starts_at || 0))})</span></div>
+                              <div className="platter-wrap">
+                                <div className={`platter ${layerActive?'playing':''}`} style={{opacity: layerActive?1:0.4}}>
+                                  <div className="platter-mark" /><div className="spindle" />
+                                </div>
+                                <div className="deck-wave">
+                                  <div className="muted" style={{fontSize:11,marginBottom:5}}>LAYER — LOW CUT, ~1.6 kHz FILTER</div>
+                                  <div className="mini-wave">
+                                    <div className="window" style={{left:`${layerStartFrac*100}%`, width:`${Math.max(1,(1-layerStartFrac)*100)}%`}} />
+                                    <Waveform waveform={trackC?.waveform || []} duration={detailC?.duration || 100} currentTime={layerActive ? Math.max(0, deckLocalT - (deckEvent.layer.starts_at||0)) : 0} height={70} />
+                                  </div>
+                                  <div className="muted" style={{fontSize:12,marginTop:6}}>Let it ride quietly under A+B without bass, then it becomes the next main deck.</div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="actions" style={{alignItems:'center'}}>
+                            <span className="muted" style={{fontSize:12}}>Scrub transition</span>
+                            <input type="range" min={0} max={100} value={Math.round(deckProgress*100)} onChange={e=>scrubClubMix(Number(e.target.value)/100)} style={{flex:1,minWidth:180}} />
+                            <span className="pill info">{Math.round(deckProgress*100)}%</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="panel" style={{background:'#10151c'}}>
+                      <div className="panel-body">
+                        <div style={{display:'flex',justifyContent:'space-between',gap:10,flexWrap:'wrap',marginBottom:8}}>
+                          <strong>Full track list ({mixTrackDetails.length} tracks)</strong>
+                          <span className="muted" style={{fontSize:12}}>Generated order + BPM/key/pitch used in this mix</span>
+                        </div>
+                        <div className="table-wrap">
+                          <table>
+                            <thead><tr><th>#</th><th>Track</th><th>BPM</th><th>Key</th><th>Pitch</th><th>Status</th></tr></thead>
+                            <tbody>
+                              {mixTrackDetails.map((d) => {
+                                const active = playingTrackIds.has(d.id)
+                                const isLayer = deckEvent?.layer?.track_id === d.id && layerActive
+                                return (
+                                  <tr key={`${d.id}-${d.index}`} style={active ? {background:'rgba(124,255,107,.08)'} : undefined}>
+                                    <td>{d.index}</td>
+                                    <td>{d.title}</td>
+                                    <td>{d.bpm.toFixed(1)}</td>
+                                    <td>{d.camelot || '—'}</td>
+                                    <td>{d.pitch_percent >= 0 ? '+' : ''}{d.pitch_percent.toFixed(1)}%</td>
+                                    <td>{isLayer ? <span className="pill info">3-deck layer</span> : active ? <span className="pill good">playing</span> : <span className="muted">queued</span>}</td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="stack" style={{gap:6}}>
+                      <strong style={{fontSize:13}}>All transitions ({clubMix.metadata.transitions.length})</strong>
                       {clubMix.metadata.transitions.map((tr, i) => {
-                        const layer = clubMix.metadata.events.find(e => e.event==='transition' && e.layer && e.from===tr.from && e.to===tr.to)?.layer
+                        const ev = mixTransitionEvents[i]
+                        const layer = ev?.layer
                         return (
-                          <div key={i} className="transition-row">
+                          <div key={i} className="transition-row" style={{marginLeft:0, cursor:'pointer', borderColor: i===deckIdx?'var(--accent)':undefined}} onClick={()=>selectMixTransition(i)}>
                             <div>
-                              <strong>{tr.from} → {tr.to}</strong>{' '}
+                              <strong>{i+1}. {tr.from} → {tr.to}</strong>{' '}
                               <span className="pill info">{tr.bars} bars</span>{' '}
                               <span className={`score-badge ${tr.key_score >= 0.7 ? 'score-great' : tr.key_score >= 0.45 ? 'score-ok' : 'score-risky'}`}>{tr.key_label}</span>
                               <span className="why"> — {tr.notes.join(' • ')}</span>
                               {layer && <div className="muted" style={{fontSize:12}}>3-deck layer: <strong>{layer.track}</strong> enters {layer.bars} bars before the blend ends.</div>}
                             </div>
+                            <span className="muted" style={{fontSize:11,whiteSpace:'nowrap'}}>{ev ? fmtTime(ev.at) : ''}</span>
                           </div>
                         )
                       })}
                     </div>
+
                     {!!clubMix.metadata.warnings.length && (
                       <div className="muted" style={{fontSize:12}}>
-                        {clubMix.metadata.warnings.slice(0, 6).map((w, i) => <div key={i}>• {w}</div>)}
+                        {clubMix.metadata.warnings.slice(0, 8).map((w, i) => <div key={i}>• {w}</div>)}
                       </div>
                     )}
                   </div>

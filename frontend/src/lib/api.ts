@@ -61,14 +61,40 @@ export type ClubMixEvent = {
   at: number
   event: string
   track?: string
+  track_id?: number
   from?: string
   to?: string
+  from_id?: number
+  to_id?: number
   seconds?: number
   overlap_seconds?: number
   swap_at?: number
   a_start?: number
   b_start?: number
-  layer?: { track:string; starts_at:number; bars:number; max_gain:number }
+  layer?: { track:string; track_id?:number; starts_at:number; bars:number; max_gain:number }
+}
+
+export type ClubMixTrackDetail = {
+  index: number
+  id: number
+  title: string
+  bpm: number
+  camelot: string | null
+  duration: number
+  mix_in: number
+  mix_out: number
+  pitch_percent: number
+}
+
+export type ClubMixTransition = {
+  from: string
+  to: string
+  from_id?: number
+  to_id?: number
+  bars: number
+  key_label: string
+  key_score: number
+  notes: string[]
 }
 
 export type ClubMix = {
@@ -80,9 +106,10 @@ export type ClubMix = {
     bar_seconds: number
     duration_seconds: number
     tracks: string[]
+    track_details: ClubMixTrackDetail[]
     pitch_percent: number[]
     events: ClubMixEvent[]
-    transitions: { from:string; to:string; bars:number; key_label:string; key_score:number; notes:string[] }[]
+    transitions: ClubMixTransition[]
     warnings: string[]
     three_deck_layers: number
   }

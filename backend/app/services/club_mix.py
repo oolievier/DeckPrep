@@ -64,6 +64,59 @@ def _smooth(x: np.ndarray) -> np.ndarray:
     return x * x * (3.0 - 2.0 * x)
 
 
+def _normalize_loudness(y: np.ndarray, target_rms: float = 0.16) -> np.ndarray:
+    """Match every deck to the same RMS level so blends don't jump in volume."""
+    rms = float(np.sqrt(np.mean(np.square(y, dtype=np.float64)))) if y.size else 0.0
+    if rms < 1e-4:
+        return y.astype(np.float32)
+    gain = float(np.clip(target_rms / rms, 0.2, 8.0))
+    out = (y * gain).astype(np.float32)
+    peak = float(np.max(np.abs(out))) if out.size else 0.0
+    if peak > 0.98:
+        out *= 0.98 / peak
+    return out
+
+
+def _master(y: np.ndarray) -> np.ndarray:
+    """Memoryless master glue, applied identically to bodies and transitions."""
+    return np.tanh(y * 1.05).astype(np.float32)
+
+
+def _onset_envelope(y: np.ndarray, hop: int = 128) -> np.ndarray:
+    import librosa
+
+    if y.size < hop * 4:
+        return np.zeros(0, dtype=float)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        env = librosa.onset.onset_strength(y=y, sr=SR, hop_length=hop)
+    env = np.nan_to_num(np.asarray(env, dtype=float))
+    if env.size < 3:
+        return env
+    std = float(env.std()) or 1.0
+    return (env - float(env.mean())) / std
+
+
+def _phase_advance(anchor: np.ndarray, moving: np.ndarray, beat_seconds: float, hop: int = 128) -> float:
+    """Return seconds to advance the moving excerpt so its onsets lock to anchor."""
+    oa = _onset_envelope(anchor, hop)
+    ob = _onset_envelope(moving, hop)
+    if oa.size < 8 or ob.size < 8:
+        return 0.0
+    corr = np.correlate(oa, ob, mode="full")
+    center = len(ob) - 1
+    search = max(2, int((beat_seconds * 0.35) * SR / hop))
+    lo = max(0, center - search)
+    hi = min(len(corr), center + search + 1)
+    if hi <= lo:
+        return 0.0
+    lag_frames = int(np.argmax(corr[lo:hi]) + lo) - center
+    advance = -lag_frames * hop / SR
+    # keep the correction musical (well under one beat)
+    limit = beat_seconds * 0.45
+    return float(np.clip(advance, -limit, limit))
+
+
 def _snap(t: float, candidates: np.ndarray) -> float:
     if candidates.size == 0:
         return round(float(t), 3)
@@ -178,8 +231,9 @@ class _DeckCache:
                     y = librosa.effects.time_stretch(y, rate=rate)
                 except Exception:
                     pass
+        y = _normalize_loudness(np.asarray(y, dtype=np.float32))
         deck = dict(meta)
-        deck["y"] = np.asarray(y, dtype=np.float32)
+        deck["y"] = y
         deck["duration"] = len(deck["y"]) / SR
         self._items[tid] = deck
         while len(self._items) > self.capacity:
@@ -261,10 +315,13 @@ def _deck_filter(
         gain = float(np.mean(bass_gain[i:i + block]))
         processed = bass * gain + highs
 
-        cutoff = float(np.clip(np.mean(tone_cutoff[i:i + block]), 120.0, SR * 0.45))
+        cutoff = float(np.clip(np.mean(tone_cutoff[i:i + block]), 120.0, SR * 0.49))
         a_tone = min(0.99, 1.0 - math.exp(-2.0 * math.pi * cutoff / SR))
-        processed, zi_tone = lfilter([a_tone], [1.0, -(1.0 - a_tone)], processed, zi=zi_tone)
-        out[i:i + block] = processed.astype(np.float32)
+        wet, zi_tone = lfilter([a_tone], [1.0, -(1.0 - a_tone)], processed, zi=zi_tone)
+        # Fully open = exact dry signal, so the start/end of a blend splice
+        # transparently into the unprocessed body of the same track.
+        open_amount = float(np.clip((cutoff - 6000.0) / 4500.0, 0.0, 1.0))
+        out[i:i + block] = (wet * (1.0 - open_amount) + processed * open_amount).astype(np.float32)
     return out
 
 
@@ -292,7 +349,16 @@ def _render_transition(
     t = np.arange(n, dtype=np.float32) / SR
 
     a_audio = _excerpt(a, geom["a_start"], overlap)
-    b_audio = _excerpt(b, geom["b_start"], overlap)
+    b_start = geom["b_start"]
+    b_audio = _excerpt(b, b_start, overlap)
+
+    # Correct residual beat-grid error (a few ms) so the two kicks coincide.
+    advance = _phase_advance(a_audio, b_audio, bar / 4.0)
+    if abs(advance) > 0.002:
+        b_start = float(np.clip(b_start + advance, 0.0, max(0.0, b["duration"] - overlap - 0.05)))
+        b_audio = _excerpt(b, b_start, overlap)
+    geom = dict(geom)
+    geom["b_start"] = b_start
 
     x = _smooth(t / max(overlap, 0.1))
     a_gain = np.sqrt(np.clip(1.0 - x, 0.0, 1.0))
@@ -317,24 +383,32 @@ def _render_transition(
         i0 = int(layer_start * SR)
         c_start = c["downbeats"][0] if c["downbeats"].size else 0.0
         c_audio = _excerpt(c, c_start, layer_len)
+        if i0 < n:
+            anchor = a_audio[i0:i0 + c_audio.size]
+            if anchor.size == c_audio.size:
+                advance_c = _phase_advance(anchor, c_audio, bar / 4.0)
+                if abs(advance_c) > 0.002:
+                    c_start = float(np.clip(c_start + advance_c, 0.0, max(0.0, c["duration"] - layer_len - 0.05)))
+                    c_audio = _excerpt(c, c_start, layer_len)
         ct = np.arange(c_audio.size, dtype=np.float32) / SR
-        ramp = 0.26 * _smooth(ct / max(layer_len, 0.1))
+        ramp = 0.30 * _smooth(ct / max(layer_len, 0.1))
         c_filtered = _deck_filter(
             c_audio,
             np.full(c_audio.size, 0.0),
-            np.full(c_audio.size, 1400.0),
+            np.full(c_audio.size, 1600.0),
         ) * ramp
         end = min(n, i0 + c_audio.size)
         mix[i0:end] += c_filtered[:end - i0]
         layer = {
             "track": c["title"],
+            "track_id": c["id"],
             "starts_at": round(layer_start, 2),
             "bars": layer_bars,
-            "max_gain": 0.26,
+            "max_gain": 0.30,
         }
 
-    fade = np.minimum(1.0, np.minimum(t / 0.05, (overlap - t) / 0.05))
-    mix = np.tanh(mix * 1.1) * np.clip(fade, 0.0, 1.0)
+    # No edge fades here: the caller splices this segment between matching
+    # samples of the same decks, so a fade would create an audible dip/click.
     meta = {
         "overlap_seconds": round(overlap, 2),
         "swap_at": round(swap, 2),
@@ -386,6 +460,8 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
         transitions.append({
             "from": metas[i]["title"],
             "to": metas[i + 1]["title"],
+            "from_id": metas[i]["id"],
+            "to_id": metas[i + 1]["id"],
             "bars": bars,
             "key_label": key_label,
             "key_score": round(key_score, 2),
@@ -417,11 +493,13 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
             nonlocal total_samples
             if part.size == 0:
                 return
-            w.writeframes(_pcm(part))
+            # The same memoryless master glue is applied to bodies and blends,
+            # so the splice points are seamless in level and timbre.
+            w.writeframes(_pcm(_master(part)))
             total_samples += int(part.size)
 
         cursor = metas[0]["load"]
-        events.append({"at": 0.0, "event": "start", "track": metas[0]["title"]})
+        events.append({"at": 0.0, "event": "start", "track": metas[0]["title"], "track_id": metas[0]["id"]})
 
         for i, tr in enumerate(transitions):
             meta_a, meta_b = metas[i], metas[i + 1]
@@ -435,6 +513,7 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
                     "at": body_at,
                     "event": "body",
                     "track": meta_a["title"],
+                    "track_id": meta_a["id"],
                     "seconds": round(body_len, 2),
                 })
 
@@ -453,10 +532,12 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
                 "event": "transition",
                 "from": meta_a["title"],
                 "to": meta_b["title"],
+                "from_id": meta_a["id"],
+                "to_id": meta_b["id"],
                 **seg_meta,
             })
 
-            cursor = min(geom["b_start"] + geom["overlap"], deck_b["duration"])
+            cursor = min(seg_meta["b_start"] + geom["overlap"], deck_b["duration"])
 
         last_meta = metas[-1]
         last_deck = cache.get(last_meta)
@@ -468,6 +549,7 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
                 "at": outro_at,
                 "event": "outro",
                 "track": last_meta["title"],
+                "track_id": last_meta["id"],
                 "seconds": round(tail, 2),
             })
 
@@ -478,6 +560,20 @@ def render_club_mix(setlist_id: int, max_tracks: int | None = None) -> dict[str,
         "bar_seconds": round(bar, 3),
         "duration_seconds": round(duration, 2),
         "tracks": [d["title"] for d in metas],
+        "track_details": [
+            {
+                "index": i + 1,
+                "id": d["id"],
+                "title": d["title"],
+                "bpm": round(d["bpm"], 2),
+                "camelot": d["camelot"],
+                "duration": round(d["duration"], 2),
+                "mix_in": round(d["mix_in"], 2),
+                "mix_out": round(d["mix_out"], 2),
+                "pitch_percent": round((d["rate"] - 1.0) * 100.0, 2),
+            }
+            for i, d in enumerate(metas)
+        ],
         "pitch_percent": [
             round((d["rate"] - 1.0) * 100.0, 2) for d in metas
         ],
