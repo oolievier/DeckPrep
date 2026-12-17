@@ -1,0 +1,106 @@
+export type Track = {
+  id: number
+  path: string
+  filename: string
+  title?: string
+  artist?: string
+  album?: string
+  duration?: number
+  bpm?: number
+  bpm_confidence?: number
+  musical_key?: string
+  camelot?: string
+  key_confidence?: number
+  energy?: number
+  energy_curve?: {t:number; v:number}[]
+  beats?: number[]
+  segments?: {name:string; start:number; end:number; confidence:number}[]
+  waveform?: number[]
+  analysis_status?: string
+  analysis_error?: string
+  cues?: Cue[]
+  cue_count?: number
+}
+
+export type Cue = {
+  id: number
+  track_id: number
+  name: string
+  time: number
+  color: string
+  source: string
+  kind: string
+}
+
+export type SetlistItem = {
+  item_id: number
+  position: number
+  locked: boolean
+  track: Track
+  transition_to_next?: TransitionScore
+}
+
+export type Setlist = { id:number; name:string; mode:string; created_at?:string; track_count?:number }
+
+export type TransitionScore = { score:number; label:string; reasons:string[]; bpm:number; key:number; energy:number }
+
+export type TransitionPlan = {
+  from_track: any
+  to_track: any
+  score: TransitionScore
+  technique: string
+  points: { a_mix_out:number; b_mix_in:number; a_window_start:number; a_window_end:number; b_window_start:number; b_window_end:number; blend_bars:number }
+  steps: {at:string; action:string; detail:string}[]
+  warnings: string[]
+  timeline: {t:number; action:string; label:string}[]
+  text_summary: string
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init)
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || res.statusText)
+  }
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) return res.json()
+  return (await res.text()) as any
+}
+
+export const api = {
+  tracks: () => req<{tracks: Track[]}>('/api/tracks'),
+  track: (id:number) => req<Track>(`/api/tracks/${id}`),
+  upload: async (files: File[]) => {
+    const fd = new FormData()
+    files.forEach(f => fd.append('files', f))
+    return req<{ok:boolean; track_ids:number[]; count:number}>('/api/tracks/upload', { method:'POST', body: fd })
+  },
+  analyze: (id:number) => req(`/api/tracks/${id}/analyze`, { method:'POST' }),
+  updateTrack: (id:number, payload: Partial<Track>) => req<Track>(`/api/tracks/${id}`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }),
+  addCue: (trackId:number, payload: Partial<Cue>) => req<Cue>(`/api/tracks/${trackId}/cues`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }),
+  updateCue: (cueId:number, payload: Partial<Cue>) => req<Cue>(`/api/cues/${cueId}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }),
+  deleteCue: (cueId:number) => req(`/api/cues/${cueId}`, { method:'DELETE' }),
+  audioUrl: (id:number) => `/api/tracks/${id}/audio`,
+
+  setlists: () => req<{setlists: Setlist[]}>('/api/setlists'),
+  createSetlist: (name:string, mode:string) => req<Setlist>('/api/setlists', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name, mode}) }),
+  getSetlist: (id:number) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}`),
+  setSetlistItems: (id:number, trackIds:number[]) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}/items`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({track_ids: trackIds}) }),
+  generateSetlist: (id:number, mode:string, trackIds?:number[]) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}/generate`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode, track_ids: trackIds}) }),
+  deleteSetlist: (id:number) => req(`/api/setlists/${id}`, { method:'DELETE' }),
+
+  transition: (fromId:number, toId:number) => req<TransitionPlan>(`/api/transitions?from_id=${fromId}&to_id=${toId}`),
+
+  exportSetlist: (id:number, targets:string[]) => req<{ok:boolean; files:string[]; download_base:string}>(`/api/setlists/${id}/export`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({targets}) }),
+
+  settings: () => req<any>('/api/settings'),
+  saveSettings: (payload:any) => req<any>('/api/settings', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }),
+}
+
+export function fmtTime(sec?: number) {
+  if (sec === undefined || sec === null || Number.isNaN(sec)) return '--:--'
+  const s = Math.max(0, Math.floor(sec))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`
+}
