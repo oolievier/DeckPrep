@@ -13,8 +13,9 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
 from .db import DATA_DIR, get_conn, init_db
 from .services.analysis import SUPPORTED_EXTS, analyze_track, read_metadata
-from .services.setlist import generate_auto_setlist, transition_score
+from .services.setlist import find_perfect_order, generate_auto_setlist, transition_score
 from .services.transitions import build_transition_plan
+from .services.transition_audio import generate_transition_preview
 from .services.export import (
     export_csv, export_generic_dj_csv, export_json, export_m3u8, export_mixxx_csv, export_pdf, export_rekordbox_xml
 )
@@ -345,6 +346,38 @@ def generate_setlist(setlist_id: int, payload: dict[str, Any] = None):
     conn.close()
     ordered_ids = generate_auto_setlist(tracks, mode=mode)
     return set_setlist_items(setlist_id, {"track_ids": ordered_ids})
+
+
+@app.post("/api/setlists/{setlist_id}/perfect-order")
+def perfect_order(setlist_id: int, payload: dict[str, Any] = None):
+    """Compute the best possible order using beam search + 2-opt polish."""
+    payload = payload or {}
+    mode = payload.get("mode") or "warmup_peak_cooldown"
+    conn = get_conn()
+    sl = conn.execute("SELECT id FROM setlists WHERE id=?", (setlist_id,)).fetchone()
+    if not sl:
+        conn.close(); raise HTTPException(404, "Setlist not found")
+    locked = []
+    if payload.get("respect_locks"):
+        rows = conn.execute("SELECT track_id FROM setlist_items WHERE setlist_id=? AND locked=1 ORDER BY position", (setlist_id,)).fetchall()
+        locked = [r["track_id"] for r in rows]
+    if payload.get("track_ids"):
+        qmarks = ",".join(["?"] * len(payload["track_ids"]))
+        rows = conn.execute(f"SELECT * FROM tracks WHERE id IN ({qmarks})", [int(x) for x in payload["track_ids"]]).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM tracks").fetchall()
+    conn.close()
+    result = find_perfect_order([row_to_track(r) for r in rows], mode=mode, locked=locked)
+    return result
+
+
+@app.get("/api/transitions/preview")
+def transition_audio_preview(from_id: int, to_id: int):
+    a = get_track_or_404(from_id)
+    b = get_track_or_404(to_id)
+    plan = build_transition_plan(a, b)
+    out = generate_transition_preview(a, b, plan)
+    return FileResponse(str(out), filename=out.name, media_type="audio/wav")
 
 
 @app.delete("/api/setlists/{setlist_id}")

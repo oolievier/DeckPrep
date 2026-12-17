@@ -120,3 +120,139 @@ def generate_auto_setlist(tracks: list[dict[str, Any]], mode: str = "warmup_peak
         remaining = [t for t in remaining if t["id"] != best["id"]]
 
     return [int(t["id"]) for t in ordered]
+
+
+def _target_energy(mode: str, progress: float) -> float:
+    if mode == "steady":
+        return 0.65
+    if mode == "peak_only":
+        return 0.3 + 0.7 * progress
+    if mode == "cooldown_only":
+        return 1.0 - 0.6 * progress
+    if progress < 0.6:
+        return 0.35 + 0.65 * (progress / 0.6)
+    return 1.0 - 0.5 * ((progress - 0.6) / 0.4)
+
+
+def _fitness(order: list[int], track_by_id: dict[int, dict[str, Any]], mode: str) -> float:
+    if not order:
+        return 0.0
+    n = len(order)
+    trans = 0.0
+    for i in range(n - 1):
+        trans += transition_score(track_by_id[order[i]], track_by_id[order[i + 1]])["score"]
+    trans = trans / max(1, n - 1)
+
+    # energy curve fit
+    fits = []
+    for i, tid in enumerate(order):
+        progress = i / max(1, n - 1)
+        target = _target_energy(mode, progress)
+        e = float(track_by_id[tid].get("energy") or 0.0)
+        fits.append(1.0 - min(1.0, abs(e - target)))
+    curve = sum(fits) / n
+
+    # smoothness penalty for bpm jumps (extra emphasis)
+    smooth = 0.0
+    for i in range(n - 1):
+        a = float(track_by_id[order[i]].get("bpm") or 0)
+        b = float(track_by_id[order[i + 1]].get("bpm") or 0)
+        if a and b:
+            diff = min(abs(a - b), abs(a - b * 2), abs(a * 2 - b))
+            smooth += max(0.0, 1.0 - diff / 25.0)
+    smooth = smooth / max(1, n - 1)
+
+    return trans * 0.55 + curve * 0.3 + smooth * 0.15
+
+
+def find_perfect_order(
+    tracks: list[dict[str, Any]],
+    mode: str = "warmup_peak_cooldown",
+    locked: list[int] | None = None,
+    beam_width: int = 120,
+) -> dict[str, Any]:
+    """Find the best ordering using beam search + 2-opt local polish.
+
+    For small sets (<=9) this explores broadly, otherwise a beam keeps it fast.
+    Locks keep specified track IDs in their current relative positions.
+    """
+    tracks = [t for t in tracks if t.get("analysis_status") == "done" or t.get("bpm")]
+    if not tracks:
+        return {"track_ids": [], "score": 0.0, "evaluated": 0}
+    track_by_id = {int(t["id"]): t for t in tracks}
+    all_ids = list(track_by_id.keys())
+    n = len(all_ids)
+    locked = [int(x) for x in (locked or []) if int(x) in track_by_id]
+
+    # locked anchors: keep locked tracks at their original indices
+    anchors = {}
+    current_ids = [int(t["id"]) for t in tracks]
+    for tid in locked:
+        anchors[current_ids.index(tid)] = tid
+
+    free_positions = [i for i in range(n) if i not in anchors]
+    free_ids = [tid for tid in all_ids if tid not in locked]
+
+    # beam over free tracks, scoring partial transitions only
+    beams: list[tuple[float, list[int]]] = [(0.0, [])]
+    for _ in free_ids:
+        candidates: list[tuple[float, list[int]]] = []
+        for score_so_far, seq in beams:
+            for tid in free_ids:
+                if tid in seq:
+                    continue
+                add = 0.0
+                if seq:
+                    add = transition_score(track_by_id[seq[-1]], track_by_id[tid])["score"]
+                candidates.append((score_so_far + add, seq + [tid]))
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        beams = candidates[: max(10, beam_width)]
+
+    # assemble full orders from beams and polish with 2-opt on free positions
+    best_order = None
+    best_score = -1.0
+    evaluated = 0
+    for _, seq in beams:
+        order = []
+        fi = 0
+        for pos in range(n):
+            if pos in anchors:
+                order.append(anchors[pos])
+            else:
+                order.append(seq[fi]); fi += 1
+        if len(order) != n or len(set(order)) != n:
+            continue
+        for _ in range(60):
+            improved = False
+            for i in free_positions:
+                for j in free_positions:
+                    if i >= j:
+                        continue
+                    alt = order[:]
+                    alt[i], alt[j] = alt[j], alt[i]
+                    s = _fitness(alt, track_by_id, mode)
+                    evaluated += 1
+                    if s > best_score:
+                        best_score = s
+                        best_order = alt
+                        improved = True
+            if not improved:
+                break
+        s = _fitness(order, track_by_id, mode)
+        evaluated += 1
+        if s > best_score:
+            best_score = s
+            best_order = order
+
+    # fallback greedy
+    if best_order is None:
+        best_order = generate_auto_setlist(tracks, mode=mode)
+        best_score = _fitness(best_order, track_by_id, mode)
+
+    return {
+        "track_ids": [int(x) for x in best_order],
+        "score": round(float(best_score), 4),
+        "evaluated": evaluated,
+        "mode": mode,
+        "locked": locked,
+    }

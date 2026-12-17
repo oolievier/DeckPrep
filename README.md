@@ -48,3 +48,13 @@ Open http://localhost:5173 (frontend proxies `/api` to backend).
 
 ## License
 MIT (see `LICENSE`). Verify third-party dependency licenses before redistribution.
+
+## Web deployment
+The Vite frontend is deployed on Vercel (linked to this GitHub repo, root directory `frontend`):
+`https://deckprep-theta.vercel.app`
+
+The Python audio-analysis backend is local-first and runs via `./scripts/run-dev.sh`; the hosted frontend is a build/deployment of the UI. For full functionality, use the local app at `http://localhost:5173` while the backend is running (or self-host the backend/container).
+
+## Perfect order & audible transition preview
+- **Perfect order** uses beam search + 2-opt local optimization across BPM, Camelot/key, energy curve and transition compatibility.
+- **Transition Studio** can play an audible WAV preview (real audio excerpts when available, otherwise a BPM/key guide) while the animated mixer shows the crossfader and bass-swap steps.

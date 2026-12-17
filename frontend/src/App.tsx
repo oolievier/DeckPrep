@@ -107,6 +107,8 @@ export default function App() {
   const audioRef = useRef<HTMLAudioElement>(null)
   const [currentTime, setCurrentTime] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
+  const previewRef = useRef<HTMLAudioElement>(null)
+  const [previewPlaying, setPreviewPlaying] = useState(false)
 
   // export
   const [exportTargets, setExportTargets] = useState<Record<string, boolean>>({ json:true, csv:true, m3u8:true, rekordbox:true, mixxx:false, serato:false, virtualdj:false, pdf:true })
@@ -245,13 +247,44 @@ export default function App() {
     } catch(e:any){ setMessage('Failed to generate: '+e.message) }
   }
 
+  const perfectOrder = async () => {
+    const sid = await ensureSetlist()
+    setMessage('Computing the best possible order (this may take a few seconds)...')
+    try {
+      const result = await api.perfectOrder(sid, setlistMode, true)
+      const res = await api.setSetlistItems(sid, result.track_ids)
+      setActiveSetlist(res)
+      setMessage(`Perfect order applied. Score: ${result.score.toFixed(3)} (evaluated ${result.evaluated} orders). Drag to fine-tune.`)
+      setPage('setlist')
+    } catch(e:any){ setMessage('Failed to compute perfect order: '+e.message) }
+  }
+
   const loadTransition = async (fromId:number, toId:number) => {
-    setPlanLoading(true); setPage('transition'); setAnimStep(0); setIsPlayingAnim(false)
+    setPlanLoading(true); setPage('transition'); setAnimStep(0); setIsPlayingAnim(false); setPreviewPlaying(false)
+    if (previewRef.current) { previewRef.current.pause(); previewRef.current.currentTime = 0 }
     try {
       const p = await api.transition(fromId, toId)
       setPlan(p)
     } catch(e:any) { setMessage('Could not build transition: '+e.message) }
     finally { setPlanLoading(false) }
+  }
+
+  const playPreview = async (withAnimation: boolean) => {
+    if (!plan || !previewRef.current) return
+    const el = previewRef.current
+    try {
+      el.currentTime = 0
+      el.playbackRate = settings?.animationSpeed || 1
+      await el.play()
+      setPreviewPlaying(true)
+      setAnimStep(0)
+      setIsPlayingAnim(withAnimation)
+    } catch(e:any) { setMessage('Audio preview failed: '+e.message) }
+  }
+
+  const stopPreview = () => {
+    if (previewRef.current) { previewRef.current.pause(); previewRef.current.currentTime = 0 }
+    setPreviewPlaying(false); setIsPlayingAnim(false); setAnimStep(0)
   }
 
   // animation playback
@@ -338,6 +371,7 @@ export default function App() {
               <input type="file" multiple accept=".mp3,.wav,.flac,.aiff,.aif,.ogg,.m4a,audio/*" style={{display:'none'}} onChange={e=>onUpload(e.target.files)} />
             </label>
             <button className="btn" onClick={generateSetlist}>Auto-generate setlist</button>
+            <button className="btn primary" onClick={perfectOrder}>Perfect order</button>
           </div>
         </div>
 
@@ -468,6 +502,7 @@ export default function App() {
                     <option value="steady">Steady energy</option>
                   </select>
                   <button className="btn primary" onClick={generateSetlist}>Generate / Re-generate</button>
+                  <button className="btn primary" onClick={perfectOrder} style={{background:'linear-gradient(180deg,#8dffd5,#4cc9ff)',borderColor:'#4cc9ff'}}>Perfect order (deep optimize)</button>
                   <button className="btn" onClick={async()=>{ const sl = await api.createSetlist('New Setlist', 'auto'); await refreshSetlists(sl.id) }}>New setlist</button>
                 </div>
               </div>
@@ -575,11 +610,16 @@ export default function App() {
                     </div>
                     <div className="actions">
                       <span className={`pill ${plan.score.label==='great'?'good':plan.score.label==='ok'?'warn':'bad'}`}>{plan.score.label} • {plan.score.score.toFixed(2)}</span>
-                      <button className="btn primary" onClick={()=>{ setAnimStep(0); setIsPlayingAnim(v=>!v) }}>{isPlayingAnim?'Pause':'▶ Play animation'}</button>
-                      <button className="btn small" onClick={()=>{setAnimStep(0); setIsPlayingAnim(false)}}>Reset</button>
+                      <button className="btn primary" onClick={()=>playPreview(true)}>▶ Listen + watch transition</button>
+                      <button className="btn" onClick={()=>playPreview(false)}>▶ Listen only</button>
+                      <button className="btn small" onClick={stopPreview}>Stop</button>
                     </div>
                   </div>
                   <div className="panel-body">
+                    <audio ref={previewRef} src={api.transitionPreviewUrl(plan.from_track.id, plan.to_track.id)} preload="none"
+                      style={{width:'100%', marginBottom:12}}
+                      onEnded={()=>{ setPreviewPlaying(false); setIsPlayingAnim(false); setAnimStep(0) }} />
+                    {previewPlaying && <div className="pill info" style={{marginBottom:10}}>Playing audible transition preview — follow the highlighted controls.</div>}
                     <div className="deck-grid">
                       {/* Deck A */}
                       <div className="deck a">

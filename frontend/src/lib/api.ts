@@ -87,6 +87,8 @@ export const api = {
   getSetlist: (id:number) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}`),
   setSetlistItems: (id:number, trackIds:number[]) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}/items`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({track_ids: trackIds}) }),
   generateSetlist: (id:number, mode:string, trackIds?:number[]) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}/generate`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode, track_ids: trackIds}) }),
+  perfectOrder: (id:number, mode:string, respectLocks:boolean) => req<{track_ids:number[]; score:number; evaluated:number; mode:string; locked:number[]}>(`/api/setlists/${id}/perfect-order`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode, respect_locks: respectLocks}) }),
+  transitionPreviewUrl: (fromId:number, toId:number) => `/api/transitions/preview?from_id=${fromId}&to_id=${toId}`,
   deleteSetlist: (id:number) => req(`/api/setlists/${id}`, { method:'DELETE' }),
 
   transition: (fromId:number, toId:number) => req<TransitionPlan>(`/api/transitions?from_id=${fromId}&to_id=${toId}`),
