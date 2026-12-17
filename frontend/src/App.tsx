@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, apiUrl, getApiBase, setApiBase, fmtTime, Track, Setlist, SetlistItem, TransitionPlan, Cue } from './lib/api'
+import { api, apiUrl, getApiBase, setApiBase, fmtTime, Track, Setlist, SetlistItem, TransitionPlan, Cue, ClubMix } from './lib/api'
 
 type Page = 'library' | 'setlist' | 'transition' | 'export' | 'settings'
 
@@ -96,6 +96,9 @@ export default function App() {
   const [activeSetlist, setActiveSetlist] = useState<{setlist:Setlist; items:SetlistItem[]} | null>(null)
   const [setlistMode, setSetlistMode] = useState('warmup_peak_cooldown')
   const [dragIndex, setDragIndex] = useState<number | null>(null)
+  const [clubMix, setClubMix] = useState<ClubMix | null>(null)
+  const [clubMixLoading, setClubMixLoading] = useState<'preview'|'full'|null>(null)
+  const [clubMixError, setClubMixError] = useState('')
 
   // transition state
   const [plan, setPlan] = useState<TransitionPlan | null>(null)
@@ -320,6 +323,25 @@ export default function App() {
   const deckAPlaying = animAction !== 'done' && animAction !== 'to_b' ? true : (animAction === 'to_b' ? true : false)
   const deckBPlaying = ['start_b','cross_middle','bass_swap','to_b','done'].includes(animAction)
   const bassSwapActive = animAction === 'bass_swap'
+
+  const renderClubMix = async (maxTracks?: number) => {
+    if (!activeSetlist) return
+    if (!maxTracks && activeSetlist.items.length > 12) {
+      const ok = window.confirm(`This will render all ${activeSetlist.items.length} tracks as one WAV (large file, may take a while). For a quick audition use “3-deck preview (4 tracks)”. Continue?`)
+      if (!ok) return
+    }
+    setClubMixError('')
+    setClubMix(null)
+    setClubMixLoading(maxTracks ? 'preview' : 'full')
+    try {
+      const res = await api.clubMix(activeSetlist.setlist.id, maxTracks)
+      setClubMix(res)
+    } catch (e: any) {
+      setClubMixError(e?.message || 'Could not render the club mix.')
+    } finally {
+      setClubMixLoading(null)
+    }
+  }
 
   const exportSetlist = async () => {
     if (!activeSetlist) { setExportResult('Create/select a setlist first.'); return }
@@ -593,6 +615,65 @@ export default function App() {
                       ))}
                       {!activeSetlist.items.length && <div className="muted">This setlist is empty. Add tracks from the Library or generate automatically.</div>}
                     </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="panel">
+              <div className="panel-header">
+                <div>
+                  <h3>Club mix renderer <span className="pill info">multi-deck</span></h3>
+                  <div className="sub">Renders the setlist as one continuous WAV: all decks locked to one beatgrid, phrase-long blends, bass swaps, EQ filter sweeps and 3-deck layering.</div>
+                </div>
+                <div className="actions">
+                  <button className="btn primary" disabled={!activeSetlist?.items?.length || !!clubMixLoading} onClick={()=>renderClubMix(4)}>
+                    {clubMixLoading==='preview' ? 'Rendering preview…' : '3-deck preview (4 tracks)'}
+                  </button>
+                  <button className="btn" disabled={!activeSetlist?.items?.length || !!clubMixLoading} onClick={()=>renderClubMix()}>
+                    {clubMixLoading==='full' ? 'Rendering full set…' : 'Render full set'}
+                  </button>
+                </div>
+              </div>
+              <div className="panel-body">
+                {clubMixLoading && <div className="pill info">Analyzing, time-stretching and mixing… this can take a moment for long sets.</div>}
+                {clubMixError && <div className="pill warn">{clubMixError}</div>}
+                {!clubMix && !clubMixLoading && !clubMixError && (
+                  <div className="muted">Choose “3-deck preview” to hear the first 3–4 tracks flow, or “Render full set” for the complete continuous mix. The WAV stays on your machine.</div>
+                )}
+                {clubMix && (
+                  <div className="stack" style={{gap:12}}>
+                    <div className="actions" style={{alignItems:'center'}}>
+                      <audio controls src={apiUrl(clubMix.url)} style={{minWidth:320}} />
+                      <a className="btn primary" href={apiUrl(clubMix.url)} download>Download WAV</a>
+                    </div>
+                    <div className="deck-grid">
+                      <div className="kpi"><div className="label">Master tempo</div><div className="value">{clubMix.metadata.master_bpm.toFixed(1)}</div><div className="hint">BPM — every deck locked to this grid</div></div>
+                      <div className="kpi"><div className="label">Mix length</div><div className="value">{fmtTime(clubMix.metadata.duration_seconds)}</div><div className="hint">{clubMix.metadata.tracks.length} tracks</div></div>
+                      <div className="kpi"><div className="label">Transitions</div><div className="value">{clubMix.metadata.transitions.length}</div><div className="hint">phrase blends with bass swap</div></div>
+                      <div className="kpi"><div className="label">3-deck layers</div><div className="value">{clubMix.metadata.three_deck_layers}</div><div className="hint">moments where 3 tracks overlap</div></div>
+                    </div>
+                    <div className="stack" style={{gap:6}}>
+                      {clubMix.metadata.transitions.map((tr, i) => {
+                        const layer = clubMix.metadata.events.find(e => e.event==='transition' && e.layer && e.from===tr.from && e.to===tr.to)?.layer
+                        return (
+                          <div key={i} className="transition-row">
+                            <div>
+                              <strong>{tr.from} → {tr.to}</strong>{' '}
+                              <span className="pill info">{tr.bars} bars</span>{' '}
+                              <span className={`score-badge ${tr.key_score >= 0.7 ? 'score-great' : tr.key_score >= 0.45 ? 'score-ok' : 'score-risky'}`}>{tr.key_label}</span>
+                              <span className="why"> — {tr.notes.join(' • ')}</span>
+                              {layer && <div className="muted" style={{fontSize:12}}>3-deck layer: <strong>{layer.track}</strong> enters {layer.bars} bars before the blend ends.</div>}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    {!!clubMix.metadata.warnings.length && (
+                      <div className="muted" style={{fontSize:12}}>
+                        {clubMix.metadata.warnings.slice(0, 6).map((w, i) => <div key={i}>• {w}</div>)}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

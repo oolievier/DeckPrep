@@ -57,6 +57,37 @@ export type TransitionPlan = {
   text_summary: string
 }
 
+export type ClubMixEvent = {
+  at: number
+  event: string
+  track?: string
+  from?: string
+  to?: string
+  seconds?: number
+  overlap_seconds?: number
+  swap_at?: number
+  a_start?: number
+  b_start?: number
+  layer?: { track:string; starts_at:number; bars:number; max_gain:number }
+}
+
+export type ClubMix = {
+  path: string
+  url: string
+  metadata: {
+    setlist_id: number
+    master_bpm: number
+    bar_seconds: number
+    duration_seconds: number
+    tracks: string[]
+    pitch_percent: number[]
+    events: ClubMixEvent[]
+    transitions: { from:string; to:string; bars:number; key_label:string; key_score:number; notes:string[] }[]
+    warnings: string[]
+    three_deck_layers: number
+  }
+}
+
 // The backend runs on the user's own machine. When the UI is served from Vercel,
 // relative /api paths would hit Vercel (404), so use the loopback origin instead.
 // Browsers treat http://localhost as a secure origin, so this works from HTTPS.
@@ -142,6 +173,8 @@ export const api = {
   generateSetlist: (id:number, mode:string, trackIds?:number[]) => req<{setlist:Setlist; items:SetlistItem[]}>(`/api/setlists/${id}/generate`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode, track_ids: trackIds}) }),
   perfectOrder: (id:number, mode:string, respectLocks:boolean) => req<{track_ids:number[]; score:number; evaluated:number; mode:string; locked:number[]}>(`/api/setlists/${id}/perfect-order`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode, respect_locks: respectLocks}) }),
   transitionPreviewUrl: (fromId:number, toId:number) => apiUrl(`/api/transitions/preview?from_id=${fromId}&to_id=${toId}`),
+  clubMix: (setlistId:number, maxTracks?:number) => req<ClubMix>(`/api/setlists/${setlistId}/club-mix${maxTracks ? `?max_tracks=${maxTracks}` : ''}`, { method:'POST' }),
+  clubMixUrl: (name:string) => apiUrl(`/api/club-mixes/${encodeURIComponent(name)}`),
   deleteSetlist: (id:number) => req(`/api/setlists/${id}`, { method:'DELETE' }),
 
   transition: (fromId:number, toId:number) => req<TransitionPlan>(`/api/transitions?from_id=${fromId}&to_id=${toId}`),

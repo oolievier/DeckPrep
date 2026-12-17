@@ -16,6 +16,7 @@ from .services.analysis import SUPPORTED_EXTS, analyze_track, read_metadata
 from .services.setlist import find_perfect_order, generate_auto_setlist, transition_score
 from .services.transitions import build_transition_plan
 from .services.transition_audio import generate_transition_preview
+from .services.club_mix import MIX_DIR, render_club_mix
 from .services.export import (
     export_csv, export_generic_dj_csv, export_json, export_m3u8, export_mixxx_csv, export_pdf, export_rekordbox_xml
 )
@@ -453,6 +454,34 @@ def download_export(name: str):
     if not path.exists():
         raise HTTPException(404, "Export not found")
     return FileResponse(str(path), filename=safe)
+
+
+# ---------- Continuous club mixes ----------
+
+
+@app.post("/api/setlists/{setlist_id}/club-mix")
+def create_club_mix(setlist_id: int, max_tracks: int | None = None):
+    """Render the whole setlist as one beat-locked, multi-deck club mix."""
+    conn = get_conn()
+    try:
+        if not conn.execute("SELECT 1 FROM setlists WHERE id=?", (setlist_id,)).fetchone():
+            raise HTTPException(404, "Setlist not found")
+    finally:
+        conn.close()
+    try:
+        return render_club_mix(setlist_id, max_tracks=max_tracks)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/club-mixes/{name}")
+def download_club_mix(name: str):
+    safe = Path(name).name
+    path = MIX_DIR / safe
+    if not path.exists() or not path.is_file():
+        raise HTTPException(404, "Club mix not found")
+    media_type = "application/json" if safe.endswith(".json") else "audio/wav"
+    return FileResponse(str(path), filename=safe, media_type=media_type)
 
 
 # ---------- Settings ----------

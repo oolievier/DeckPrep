@@ -8,6 +8,7 @@ DeckPrep is a local-first DJ preparation tool. Import your audio files, analyze 
 - Auto cue suggestions (intro, mix in, drop, mix out) with editable waveform markers
 - Setlist builder: auto mode (energy curve + harmonic/BPM scoring) and flexible manual drag-and-drop
 - Transition suggestions with a visual DJ deck animation showing what to do
+- Continuous club mix renderer: phrase-long blends, beat-locked tempo, bass swaps, EQ sweeps and 3-deck overlaps
 - Export: JSON, CSV, M3U8, Rekordbox XML, Mixxx CSV, Serato/VirtualDJ CSV, printable PDF
 
 ## Tech
@@ -72,3 +73,16 @@ Alternatively, run everything locally at `http://localhost:5173` with the same `
 ## Perfect order & audible transition preview
 - **Perfect order** uses beam search + 2-opt local optimization across BPM, Camelot/key, energy curve and transition compatibility.
 - **Transition Studio** can play an audible WAV preview (real audio excerpts when available, otherwise a BPM/key guide) while the animated mixer shows the crossfader and bass-swap steps.
+
+## Continuous club mix renderer
+On the **Setlist** page, use **Club mix renderer**:
+- **3-deck preview (4 tracks)** renders a short section so you can hear the flow quickly.
+- **Render full set** renders the whole setlist as one continuous, downloadable WAV.
+
+The renderer locks every track to one master beatgrid, aligns cues to detected downbeats, picks phrase lengths based on Camelot compatibility/BPM/energy (24-bar long blends, 16-bar classic blends, 8-bar or quick filtered cuts for clashes), and adds club-style moves:
+- equal-power crossfades with time-varying low-pass filter sweeps
+- LOW/bass cut on the incoming deck, then a mid-blend bass swap
+- optional 4-bar **3-deck layer** where the next track enters before the previous one has fully left
+- streamed rendering with a small LRU cache so long sets do not load all audio at once
+
+Output and metadata are written locally to `backend/deckprep_data/club_mixes/` and served from `/api/club-mixes/`.
